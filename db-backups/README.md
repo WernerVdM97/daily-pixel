@@ -17,14 +17,15 @@ snapshot, and the scripts find it.
 
 The prod DB lives on the container at `/home/bot/app/data/warden.db` and runs in
 WAL mode, so grab all three files together for a consistent copy. This is a
-pure `scp` — it **does not modify** the container.
+pure `scp` — it **does not modify** the container. The host is
+`daily-pixel-prod.ip`, a Pi-hole record that resolves on the LAN only.
 
 ```sh
 STAMP=$(date +%Y%m%d-%H%M%S)
 DEST="db-backups/warden-$STAMP"
 mkdir -p "$DEST"
 for f in warden.db warden.db-wal warden.db-shm; do
-  scp "root@192.168.0.242:/home/bot/app/data/$f" "$DEST/$f"
+  scp "root@daily-pixel-prod.ip:/home/bot/app/data/$f" "$DEST/$f"
 done
 echo "$DEST" > db-backups/.latest   # optional pointer; scripts also auto-detect the newest
 ```

@@ -13,7 +13,7 @@ related:
   - "[[roll-economy-timeouts-and-world-growth]]"
 ---
 
-What the **live POC data actually says** — not a code sweep. Pulled the production SQLite DB off the container (`root@192.168.0.242:/home/bot/app/data/warden.db`, read-only `scp`, nothing on prod touched) and mined `feedback`, `bug_reports`, `actions`, and the `llm_calls` audit log. This is the player-voice + telemetry companion to [[polish-pass-v0.2.4]] (which found the same issues by *reading code*); where they overlap I say so, and in one case (**auto-resolve**) the data **upgrades the severity** of a finding the code sweep called "rare."
+What the **live POC data actually says** — not a code sweep. Pulled the production SQLite DB off the container (`root@daily-pixel-prod.ip:/home/bot/app/data/warden.db`, read-only `scp`, nothing on prod touched) and mined `feedback`, `bug_reports`, `actions`, and the `llm_calls` audit log. This is the player-voice + telemetry companion to [[polish-pass-v0.2.4]] (which found the same issues by *reading code*); where they overlap I say so, and in one case (**auto-resolve**) the data **upgrades the severity** of a finding the code sweep called "rare."
 
 Scope per request: **what is still broken or a core-loop gap for the POC.** Net-new feature requests are catalogued but out of scope. MVP work is out of scope.
 
@@ -138,7 +138,7 @@ Scope per request: **what is still broken or a core-loop gap for the POC.** Net-
 
 ## Method & reproducibility
 
-- [I] Backup pulled read-only: `scp root@192.168.0.242:/home/bot/app/data/warden.db{,-wal,-shm}` → `db-backups/` (gitignored; **never commit** — contains player data). Nothing was written to the container; no source code was modified.
+- [I] Backup pulled read-only: `scp root@daily-pixel-prod.ip:/home/bot/app/data/warden.db{,-wal,-shm}` → `db-backups/` (gitignored; **never commit** — contains player data). Nothing was written to the container; no source code was modified.
 - [I] Analysis scripts live in `db-backups/` (`probe.mjs`, `extract.mjs`, `correlate.mjs`), opened against the copy with `better-sqlite3` in `readonly` mode. Re-runnable against any future snapshot.
 - [I] `feedback` / `bug_reports` carry no `status` or `version` column, so "already addressed" was determined by correlating `created_at` against the `CHANGELOG.md` release dates and the `app_version` stamped on `actions`/`llm_calls`.
 
