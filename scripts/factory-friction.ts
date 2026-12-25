@@ -32,13 +32,13 @@
 //   tsx scripts/factory-friction.ts --sessions ~/.pi/agent/sessions --all-projects
 
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
-import { resolve, dirname, join, basename } from "node:path";
+import { resolve, dirname, join, basename, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 // The ledger's own budget, imported rather than mirrored: a copy drifts the first time a
 // stage budget moves, and the drainer clamps every stage to what remains of this one.
-import { JOB_CAP_MS, MAX_CONSULTS, type ConsultRecord } from "./factory-jobs.js";
+import { JOB_CAP_MS, MAX_CONSULTS, cloneFolderOf, type ConsultRecord } from "./factory-jobs.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -150,16 +150,18 @@ function parseSpan(raw: string | undefined): number {
  * (`<projects>/worktrees/<repo>/<branch>`), so the prefix is derived rather than hardcoded, and
  * reading only the repo's own folder makes the report blind to most stage sessions.
  */
-export function projectFolderCandidates(root: string): string[] {
-  const escaped = REPO_ROOT.replace(/\//g, "-");
+export function projectFolderCandidates(root: string, repo = REPO_ROOT): string[] {
+  const clone = cloneFolderOf(repo);
+  const escaped = repo.replace(/\//g, "-");
   const exact = `-${escaped}--`;
   const loose = `${escaped}--`;
-  const trees = `-${join(dirname(REPO_ROOT), "worktrees", basename(REPO_ROOT)).replace(/\//g, "-")}-`;
+  const trees = `-${join(dirname(clone), "worktrees", basename(clone)).replace(/\//g, "-")}-`;
   const folders = readdirSync(root);
   const own = folders.filter((d) => d === exact || d === loose);
   const worktrees = folders.filter((d) => d.startsWith(trees) && d.endsWith("--"));
   if (own.length || worktrees.length) return [...own, ...worktrees];
-  const tail = `-${basename(REPO_ROOT)}--`;
+  // From the repo's name on: every bare clone has a `base`.
+  const tail = `-${relative(dirname(clone), repo).replace(/\//g, "-")}--`;
   const matches = folders.filter((d) => d.endsWith(tail));
   return matches.length ? matches : [exact];
 }

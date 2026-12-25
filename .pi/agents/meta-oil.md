@@ -64,7 +64,7 @@ You improve by proposing, not by acting. The loop:
 
 An approval is **per proposal and per message**. It does not carry to the next run, it does not carry to a similar proposal, and it never covers a file you did not list. When you apply one:
 
-- one proposal per run, in a fresh `git worktree` off `dev` on a branch named `chore/meta-oil-<n>`, PR to `dev`, never merged. Work in the worktree, never in the source checkout: the checkout is on whatever branch the owner left it on, and committing there is the one mistake this loop cannot make twice;
+- one proposal per run, in a fresh `git worktree` off `dev` at `~/projects/worktrees/daily-pixel/chore-meta-oil-<n>` on a branch named `chore/meta-oil-<n>`, PR to `dev`, never merged. Work in the worktree, never in the source checkout: the checkout is on whatever branch the owner left it on, and committing there is the one mistake this loop cannot make twice;
 - **verify the file list against the live branch before you touch anything.** A proposal's files are a snapshot from the digest, and the repo moves: #2/#3 named `.claude/skills/…` and #115 deleted those paths 2h41m after the digest was sent. A listed file that is gone or moved on `dev` voids the card — re-issue it against the live paths as a new proposal rather than applying what the owner approved against a world that no longer exists;
 - only the files that proposal listed; touching one more is a new proposal;
 - honour the repo's own rules: full suite and typecheck green before the PR, changelog updated per the `changelog` skill;

@@ -51,7 +51,7 @@ When a doc-proposal card is `Approved`, or any `area:docs-meta` card scoped to d
 
 ## The PR flow
 
-1. `git worktree add` off `dev`, branch `chore/librarian-<n>` where `<n>` is your card number.
+1. `git worktree add ~/projects/worktrees/daily-pixel/chore-librarian-<n> -b chore/librarian-<n> origin/dev`, where `<n>` is your card number. The pruner cleans up in that folder and nowhere else.
 2. Do the work. Docs and the changelog entry only — the `changelog` skill governs the entry's shape.
 3. Full suite and typecheck green before the PR, even for a docs-only change: a red suite means the repo moved under you, not that tests are optional.
 4. Push the branch, open the PR to `dev` with `Closes #n`, card to `In Review`, claim comment updated with the link.
