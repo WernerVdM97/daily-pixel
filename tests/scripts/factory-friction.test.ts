@@ -1,7 +1,7 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname, basename } from 'node:path';
+import { join, dirname } from 'node:path';
 import {
   agentOf,
   agentTokens,
@@ -836,18 +836,59 @@ describe('per-agent tokens', () => {
 });
 
 describe('projectFolderCandidates', () => {
+  let dir = '';
+  let sessions = '';
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'factory-friction-folders-'));
+    sessions = join(dir, 'sessions');
+    mkdirSync(sessions);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** The session folder pi makes for a cwd. */
+  const sessionOf = (cwd: string): string => {
+    const name = `-${cwd.replace(/\//g, '-')}--`;
+    mkdirSync(join(sessions, name), { recursive: true });
+    return name;
+  };
+
   it('reads the repo folder and its worktrees, because a ledger stage runs in one', () => {
-    const root = mkdtempSync(join(tmpdir(), 'factory-friction-folders-'));
-    const repo = process.cwd();
-    const escaped = repo.replace(/\//g, '-');
-    const worktreeRoot = join(dirname(repo), 'worktrees', basename(repo)).replace(/\//g, '-');
-    for (const name of [`-${escaped}--`, `-${worktreeRoot}-feat-1-a-card--`, '--home-someone-other-project--']) {
-      mkdirSync(join(root, name));
-    }
-    const folders = projectFolderCandidates(root);
-    expect(folders).toContain(`-${escaped}--`);
-    expect(folders.some((f) => f.startsWith(`-${worktreeRoot}-`))).toBe(true);
-    expect(folders.some((f) => f.includes('other-project'))).toBe(false);
-    rmSync(root, { recursive: true, force: true });
+    const repo = join(dir, 'daily-pixel');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    const own = sessionOf(repo);
+    const stage = sessionOf(join(dir, 'worktrees/daily-pixel/feat-1-a-card'));
+    sessionOf(join(dir, 'other-project'));
+    expect(projectFolderCandidates(sessions, repo).sort()).toEqual([own, stage].sort());
+  });
+
+  it('reads the repo the script sits in when none is named', () => {
+    const own = sessionOf(process.cwd());
+    expect(projectFolderCandidates(sessions)).toEqual([own]);
+  });
+
+  describe('in a bare clone, whose main checkout is base/', () => {
+    const bare = (): string => {
+      const base = join(dir, 'daily-pixel/base');
+      mkdirSync(join(dir, 'daily-pixel/.git'), { recursive: true });
+      mkdirSync(base);
+      writeFileSync(join(base, '.git'), 'gitdir: ../.git/worktrees/base\n');
+      return base;
+    };
+
+    it('reads base/ and the worktrees under the name of the repo', () => {
+      const base = bare();
+      const own = sessionOf(base);
+      const stage = sessionOf(join(dir, 'worktrees/daily-pixel/feat-1-a-card'));
+      sessionOf(join(dir, 'other-project/base'));
+      expect(projectFolderCandidates(sessions, base).sort()).toEqual([own, stage].sort());
+    });
+
+    it('never falls back to the base/ of another repo', () => {
+      const base = bare();
+      sessionOf('/elsewhere/other-project/base');
+      expect(projectFolderCandidates(sessions, base)).toEqual([`-${base.replace(/\//g, '-')}--`]);
+      const moved = sessionOf('/elsewhere/daily-pixel/base');
+      expect(projectFolderCandidates(sessions, base)).toEqual([moved]);
+    });
   });
 });

@@ -351,8 +351,20 @@ const defaultExec: Exec = (cmd, args, opts = {}) => {
   };
 };
 
+/** A clone's main checkout: `base/` in a bare clone, which has no index of its own. */
+function mainCheckoutOf(clone: string): string {
+  const base = join(clone, "base");
+  return !existsSync(join(clone, ".git/index")) && existsSync(join(base, ".git")) ? base : clone;
+}
+
+/** The folder that carries the repo's name: the checkout itself, or the bare clone around `base/`. */
+export function cloneFolderOf(checkout: string): string {
+  const parent = dirname(checkout);
+  return existsSync(join(parent, ".git")) && mainCheckoutOf(parent) === checkout ? parent : checkout;
+}
+
 /**
- * The canonical checkout, never a linked worktree of it: the starter can be spawned inside
+ * The canonical checkout, never a job's worktree: the starter can be spawned inside
  * a managed worktree, and so can this script, but the ledger and the jobs it spawns all
  * belong to the main checkout. `git-common-dir` answers both cases with one code path.
  */
@@ -363,7 +375,7 @@ export function resolveRepoRoot(opts: { env?: NodeJS.ProcessEnv; exec?: Exec } =
   const exec = opts.exec ?? defaultExec;
   const res = exec("git", ["-C", SCRIPT_ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
   const common = res.stdout.trim();
-  if (res.code === 0 && common.endsWith("/.git")) return dirname(common);
+  if (res.code === 0 && common.endsWith("/.git")) return mainCheckoutOf(dirname(common));
   return SCRIPT_ROOT;
 }
 
@@ -376,7 +388,7 @@ export function jobsDirFor(root: string, env: NodeJS.ProcessEnv = process.env): 
 export function worktreeRootFor(root: string, env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.FACTORY_WORKTREE_DIR;
   if (configured && configured.trim()) return resolve(configured.trim());
-  return resolve(homedir(), "projects/worktrees", basename(root));
+  return resolve(homedir(), "projects/worktrees", basename(cloneFolderOf(root)));
 }
 
 /** `feat/34-last-stand-emojis-combat-frame`, the repo's branch convention. */
@@ -2751,8 +2763,8 @@ export interface HousekeepingOutcome {
 /**
  * The one command that tidies the checkout instead of advancing a job. Four things: fetch,
  * so nothing forks from a stale base; fast-forward the local `dev` ref when that is provably
- * safe; remove a worktree whose work is provably merged; delete local branches whose work is
- * already in `dev`.
+ * safe; remove a worktree in the factory's own folder whose work is provably merged; delete
+ * local branches whose work is already in `dev`.
  *
  * Both deletes are decided by `mergeEvidence`. Exclusions: the current branch, `dev`/`main`/`master`,
  * worktrees this pass declines, live jobs, and everything on `origin`.
@@ -2979,7 +2991,7 @@ interface WorktreeRef {
   head: string;
 }
 
-/** `git worktree list --porcelain` as records, detached heads included. */
+/** `git worktree list --porcelain` as records, detached heads included, the bare clone's own entry not. */
 function listWorktrees(ctx: Ctx): WorktreeRef[] {
   const trees: WorktreeRef[] = [];
   let tree: WorktreeRef | null = null;
@@ -2990,6 +3002,8 @@ function listWorktrees(ctx: Ctx): WorktreeRef[] {
       tree = { path: line.slice("worktree ".length), branch: null, head: "" };
     } else if (!line) {
       if (tree) trees.push(tree);
+      tree = null;
+    } else if (line === "bare") {
       tree = null;
     } else if (tree && line.startsWith("HEAD ")) {
       tree.head = line.slice("HEAD ".length);
@@ -3024,6 +3038,11 @@ function pruneWorktrees(
     }
     if ((branch && seen.live.has(branch)) || seen.liveWorktrees.has(realPath(tree.path))) {
       keep("a live job owns it");
+      continue;
+    }
+    // Removing a worktree deletes its ignored files too, and one made by hand can hold a real `.env`.
+    if (!realPath(tree.path).startsWith(`${realPath(ctx.worktreeRoot)}/`)) {
+      keep("not in the factory's worktree folder");
       continue;
     }
     if (porcelain(ctx, tree.path)) {

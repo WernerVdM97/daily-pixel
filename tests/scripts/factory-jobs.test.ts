@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   AUTO_LABELS,
   BASE_REF,
@@ -65,6 +65,7 @@ import {
   stageTask,
   staleReport,
   worktreePathFor,
+  worktreeRootFor,
 } from '../../scripts/factory-jobs.js';
 
 const REPO_ROOT = resolve(dirname(new URL(import.meta.url).pathname), '../..');
@@ -148,6 +149,8 @@ class Harness {
   branches: string[] = [];
   /** Linked worktrees beside the checkout at `root`, which the pass may remove. */
   worktrees: { path: string; branch?: string; head?: string; dirty?: boolean }[] = [];
+  /** The folder of a bare clone, which git lists before the checkouts in it. */
+  bareClone = '';
   /** Commits contained in the tracked ref, for worktrees whose HEAD is detached. */
   contained = new Set<string>();
   currentBranch = 'feat/34-last-stand';
@@ -237,8 +240,9 @@ class Harness {
     if (cmd === 'git' && args[0] === 'for-each-ref') return ok(this.branches.map((b) => `${b}\n`).join(''));
     if (cmd === 'git' && args.join(' ') === 'worktree list --porcelain') {
       const primary = { path: this.root, branch: this.currentBranch || undefined, head: this.branchSha };
+      const bare = this.bareClone ? `worktree ${this.bareClone}\nbare\n\n` : '';
       return ok(
-        [primary, ...this.worktrees]
+        bare + [primary, ...this.worktrees]
           .map((tree) => {
             const head = `HEAD ${tree.head ?? this.branchSha}`;
             const ref = tree.branch ? `branch refs/heads/${tree.branch}` : 'detached';
@@ -2040,6 +2044,17 @@ describe('housekeeping', () => {
     expect(out.kept).toContainEqual({ branch: 'feat/34-last-stand', commit: 'aaaaaaa', reason: 'not merged' });
   });
 
+  it('does not report the folder of a bare clone as a worktree it kept', () => {
+    const h = new Harness();
+    h.currentBranch = 'dev';
+    h.branches = ['dev'];
+    h.bareClone = '/repo/daily-pixel';
+    h.worktrees = [{ path: '/repo/worktrees/daily-pixel/detached', head: 'ccccccc' }];
+    expect(housekeeping(h.ctx()).kept.map((entry) => entry.worktree).filter(Boolean)).toEqual([
+      '/repo/worktrees/daily-pixel/detached',
+    ]);
+  });
+
   it('keeps a branch whose commits moved past what its merged PR saw', () => {
     const h = new Harness();
     h.currentBranch = 'dev';
@@ -2123,7 +2138,7 @@ describe('housekeeping', () => {
       { branch: 'feat/34-last-stand', oid: h.branchSha, number: 1 },
       { branch: 'feat/in-a-worktree', oid: h.branchSha, number: 2 },
     ];
-    h.worktrees = [{ path: '/tmp/wt/in-a-worktree', branch: 'feat/in-a-worktree', dirty: true }];
+    h.worktrees = [{ path: join(h.worktreeRoot, 'in-a-worktree'), branch: 'feat/in-a-worktree', dirty: true }];
     h.write(job({ branch: 'feat/34-last-stand' }));
     const out = housekeeping(h.ctx());
     expect(out.deleted).toEqual([]);
@@ -2140,12 +2155,12 @@ describe('housekeeping', () => {
     h.currentBranch = 'dev';
     h.branches = ['dev', 'feat/34-last-stand'];
     h.mergedPrs = [{ branch: 'feat/34-last-stand', oid: h.branchSha, number: 5 }];
-    h.worktrees = [{ path: '/tmp/wt/feat-34-last-stand', branch: 'feat/34-last-stand' }];
+    h.worktrees = [{ path: join(h.worktreeRoot, 'feat-34-last-stand'), branch: 'feat/34-last-stand' }];
     const out = housekeeping(h.ctx());
     expect(out.deleted).toContainEqual({
       branch: 'feat/34-last-stand',
       commit: 'aaaaaaa',
-      worktree: '/tmp/wt/feat-34-last-stand',
+      worktree: join(h.worktreeRoot, 'feat-34-last-stand'),
       reason: 'PR #5 merged at this exact commit',
     });
     expect(out.deleted).toContainEqual({
@@ -2153,9 +2168,29 @@ describe('housekeeping', () => {
       commit: 'aaaaaaa',
       reason: 'PR #5 merged at this exact commit',
     });
-    expect(h.called('git', 'worktree remove /tmp/wt/feat-34-last-stand')).toBe(true);
+    expect(h.called('git', `worktree remove ${join(h.worktreeRoot, 'feat-34-last-stand')}`)).toBe(true);
     expect(h.called('git', 'branch -D feat/34-last-stand')).toBe(true);
     expect(out.kept).toEqual([{ branch: 'dev', commit: '', reason: 'protected' }]);
+  });
+
+  it('keeps a merged worktree outside its own folder, which may hold the only copy of an .env', () => {
+    const h = new Harness();
+    h.currentBranch = 'dev';
+    h.branches = ['dev', 'feature/by-hand'];
+    h.ancestors = new Set(['feature/by-hand']);
+    // Its name starts like the folder's, so a prefix alone would take it for one inside.
+    const worktree = `${h.worktreeRoot}-by-hand/feature`;
+    h.worktrees = [{ path: worktree, branch: 'feature/by-hand' }];
+    const out = housekeeping(h.ctx());
+    expect(out.deleted).toEqual([]);
+    expect(out.kept).toContainEqual({
+      branch: 'feature/by-hand',
+      commit: 'aaaaaaa',
+      worktree,
+      reason: "not in the factory's worktree folder",
+    });
+    expect(h.called('git', 'worktree remove')).toBe(false);
+    expect(h.called('git', 'branch -d')).toBe(false);
   });
 
   it('keeps a worktree with uncommitted changes, and its branch with it', () => {
@@ -2163,13 +2198,13 @@ describe('housekeeping', () => {
     h.currentBranch = 'dev';
     h.branches = ['dev', 'feat/dirty'];
     h.mergedPrs = [{ branch: 'feat/dirty', oid: h.branchSha, number: 6 }];
-    h.worktrees = [{ path: '/tmp/wt/feat-dirty', branch: 'feat/dirty', dirty: true }];
+    h.worktrees = [{ path: join(h.worktreeRoot, 'feat-dirty'), branch: 'feat/dirty', dirty: true }];
     const out = housekeeping(h.ctx());
     expect(out.deleted).toEqual([]);
     expect(out.kept).toContainEqual({
       branch: 'feat/dirty',
       commit: 'aaaaaaa',
-      worktree: '/tmp/wt/feat-dirty',
+      worktree: join(h.worktreeRoot, 'feat-dirty'),
       reason: 'uncommitted changes in its worktree',
     });
     expect(out.kept).toContainEqual({ branch: 'feat/dirty', commit: '', reason: 'checked out in a worktree' });
@@ -2181,8 +2216,8 @@ describe('housekeeping', () => {
     h.currentBranch = 'dev';
     h.branches = ['dev', 'feat/34-last-stand'];
     h.mergedPrs = [{ branch: 'feat/34-last-stand', oid: h.branchSha, number: 7 }];
-    h.worktrees = [{ path: '/tmp/wt/feat-34-last-stand', branch: 'feat/34-last-stand' }];
-    const worktree = '/tmp/wt/feat-34-last-stand';
+    h.worktrees = [{ path: join(h.worktreeRoot, 'feat-34-last-stand'), branch: 'feat/34-last-stand' }];
+    const worktree = join(h.worktreeRoot, 'feat-34-last-stand');
     h.write(job({ branch: 'feat/34-last-stand', worktree }));
     const out = housekeeping(h.ctx());
     expect(out.deleted).toEqual([]);
@@ -2249,8 +2284,8 @@ describe('housekeeping', () => {
     const h = new Harness();
     h.currentBranch = 'dev';
     h.worktrees = [
-      { path: '/tmp/wt/merged-detached', head: 'ddddddd' },
-      { path: '/tmp/wt/stray-detached', head: 'eeeeeee' },
+      { path: join(h.worktreeRoot, 'merged-detached'), head: 'ddddddd' },
+      { path: join(h.worktreeRoot, 'stray-detached'), head: 'eeeeeee' },
     ];
     h.contained = new Set(['ddddddd']);
     const out = housekeeping(h.ctx());
@@ -2258,33 +2293,33 @@ describe('housekeeping', () => {
       {
         branch: '(detached)',
         commit: 'ddddddd',
-        worktree: '/tmp/wt/merged-detached',
+        worktree: join(h.worktreeRoot, 'merged-detached'),
         reason: 'detached and contained in origin/dev',
       },
     ]);
     expect(out.kept).toContainEqual({
       branch: '(detached)',
       commit: 'eeeeeee',
-      worktree: '/tmp/wt/stray-detached',
+      worktree: join(h.worktreeRoot, 'stray-detached'),
       reason: 'detached at eeeeeee, which is not in origin/dev',
     });
-    expect(h.called('git', 'worktree remove /tmp/wt/merged-detached')).toBe(true);
-    expect(h.called('git', 'worktree remove /tmp/wt/stray-detached')).toBe(false);
+    expect(h.called('git', `worktree remove ${join(h.worktreeRoot, 'merged-detached')}`)).toBe(true);
+    expect(h.called('git', `worktree remove ${join(h.worktreeRoot, 'stray-detached')}`)).toBe(false);
   });
 
   it('reports a worktree it could not remove instead of losing it', () => {
     const h = new Harness();
     h.currentBranch = 'dev';
-    h.worktrees = [{ path: '/tmp/wt/locked', head: 'ddddddd' }];
+    h.worktrees = [{ path: join(h.worktreeRoot, 'locked'), head: 'ddddddd' }];
     h.contained = new Set(['ddddddd']);
-    h.when('git', ['worktree', 'remove'], { code: 1, stdout: '', stderr: "fatal: '/tmp/wt/locked' is locked" });
+    h.when('git', ['worktree', 'remove'], { code: 1, stdout: '', stderr: "fatal: join(h.worktreeRoot, 'locked') is locked" });
     const out = housekeeping(h.ctx());
     expect(out.deleted).toEqual([]);
     expect(out.kept).toContainEqual({
       branch: '(detached)',
       commit: 'ddddddd',
-      worktree: '/tmp/wt/locked',
-      reason: "worktree remove failed: fatal: '/tmp/wt/locked' is locked",
+      worktree: join(h.worktreeRoot, 'locked'),
+      reason: "worktree remove failed: fatal: join(h.worktreeRoot, 'locked') is locked",
     });
   });
 
@@ -2335,7 +2370,7 @@ describe('housekeeping', () => {
     h.devBehind = 1;
     h.branches = ['dev', 'feat/merged'];
     h.mergedPrs = [{ branch: 'feat/merged', oid: h.branchSha, number: 5 }];
-    h.worktrees = [{ path: '/tmp/wt/feat-merged', branch: 'feat/merged' }];
+    h.worktrees = [{ path: join(h.worktreeRoot, 'feat-merged'), branch: 'feat/merged' }];
     const out = housekeeping(h.ctx({ dryRun: true }));
     expect(h.called('git', 'fetch')).toBe(false);
     expect(h.called('git', 'merge --ff-only')).toBe(false);
@@ -2349,7 +2384,7 @@ describe('housekeeping', () => {
         {
           branch: 'feat/merged',
           commit: 'aaaaaaa',
-          worktree: '/tmp/wt/feat-merged',
+          worktree: join(h.worktreeRoot, 'feat-merged'),
           reason: 'PR #5 merged at this exact commit',
         },
         { branch: 'feat/merged', commit: 'aaaaaaa', reason: 'PR #5 merged at this exact commit' },
@@ -2402,6 +2437,44 @@ describe('the ledger read-outs', () => {
     const exec = (() => ok('/repo/daily-pixel/.git\n')) as Exec;
     expect(resolveRepoRoot({ env: {}, exec })).toBe('/repo/daily-pixel');
     expect(resolveRepoRoot({ env: { FACTORY_PROJECT_DIR: '/tmp/scratch' }, exec })).toBe('/tmp/scratch');
+  });
+
+  describe('in a bare clone, whose main checkout is base/', () => {
+    const dirs: string[] = [];
+    afterEach(() => {
+      for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+
+    /** A clone folder. Only a plain one has an index of its own, and either can hold a linked checkout in `base/`. */
+    const clone = (name: string, shape: 'bare' | 'plain', base?: 'checkout' | 'folder'): string => {
+      const dir = mkdtempSync(join(tmpdir(), 'factory-layout-'));
+      dirs.push(dir);
+      const root = join(dir, name);
+      mkdirSync(join(root, '.git'), { recursive: true });
+      if (shape === 'plain') writeFileSync(join(root, '.git/index'), '');
+      if (base) mkdirSync(join(root, 'base'));
+      if (base === 'checkout') writeFileSync(join(root, 'base/.git'), 'gitdir: ../.git/worktrees/base\n');
+      return root;
+    };
+    const rootOf = (root: string): string =>
+      resolveRepoRoot({ env: {}, exec: (() => ok(`${root}/.git\n`)) as Exec });
+
+    it('resolves base/, and only when the clone is bare and base/ is a checkout', () => {
+      const bare = clone('daily-pixel', 'bare', 'checkout');
+      expect(rootOf(bare)).toBe(join(bare, 'base'));
+      for (const root of [clone('daily-pixel', 'plain', 'checkout'), clone('daily-pixel', 'bare', 'folder')]) {
+        expect(rootOf(root)).toBe(root);
+      }
+    });
+
+    it('keeps the job worktrees under the name of the repo', () => {
+      const trees = (name: string): string => join(homedir(), 'projects/worktrees', name);
+      expect(worktreeRootFor(join(clone('daily-pixel', 'bare', 'checkout'), 'base'), {})).toBe(trees('daily-pixel'));
+      expect(worktreeRootFor(clone('daily-pixel', 'plain'), {})).toBe(trees('daily-pixel'));
+      expect(worktreeRootFor(clone('base', 'plain'), {})).toBe(trees('base'));
+      expect(worktreeRootFor(join(clone('other-project', 'plain', 'checkout'), 'base'), {})).toBe(trees('base'));
+      expect(worktreeRootFor('/x/base', { FACTORY_WORKTREE_DIR: '/tmp/trees' })).toBe('/tmp/trees');
+    });
   });
 
   it('decides a dry run without spawning or writing', async () => {
